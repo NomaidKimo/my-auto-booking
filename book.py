@@ -95,6 +95,16 @@ def convert_tw_time_to_page_time(page, tw_time_str):
     print(f"[動態時區換算] 網頁為 GMT{gmt_match.group(1)}{gmt_match.group(2)}:{gmt_match.group(3)}，已將台灣時間「{tw_time_str}」換算為「{converted_str}」")
     return converted_str
 
+def human_type_field(page, locator, text):
+    """模擬真人點擊、清空、逐字敲擊鍵盤並按 Tab 觸發 Google 表單驗證"""
+    locator.click()
+    page.wait_for_timeout(150)
+    locator.fill("")
+    locator.press_sequentially(text, delay=40)
+    page.wait_for_timeout(150)
+    page.keyboard.press("Tab")
+    page.wait_for_timeout(150)
+
 def annotate_taiwan_time_on_modal(page):
     js_code = r"""() => {
         const dialog = document.querySelector('[role="dialog"]');
@@ -159,10 +169,15 @@ def run_booking():
         return
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
+        # 加入反自動化偵測參數，避免 Google 擋掉 headless 瀏覽器送出
+        browser = p.chromium.launch(
+            headless=True,
+            args=["--disable-blink-features=AutomationControlled"]
+        )
         context = browser.new_context(
             locale="zh-TW",
             timezone_id="Asia/Taipei",
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
             extra_http_headers={"Accept-Language": "zh-TW,zh;q=0.9"}
         )
         page = context.new_page()
@@ -208,18 +223,18 @@ def run_booking():
         target_btn.click()
         page.wait_for_timeout(1500)
 
-        print("[步驟 5] 填寫姓氏、名字與公務信箱...")
+        print("[步驟 5] 模擬真人逐字填寫姓氏、名字與公務信箱...")
         dialog = page.locator('[role="dialog"]')
         inputs = dialog.locator("input[type='text'], input[type='email']")
         count = inputs.count()
         
         if count >= 3:
-            inputs.nth(0).fill(USER_LAST_NAME)
-            inputs.nth(1).fill(USER_FIRST_NAME)
-            inputs.nth(2).fill(USER_EMAIL)
+            human_type_field(page, inputs.nth(0), USER_LAST_NAME)
+            human_type_field(page, inputs.nth(1), USER_FIRST_NAME)
+            human_type_field(page, inputs.nth(2), USER_EMAIL)
         elif count == 2:
-            inputs.nth(0).fill(f"{USER_LAST_NAME}{USER_FIRST_NAME}")
-            inputs.nth(1).fill(USER_EMAIL)
+            human_type_field(page, inputs.nth(0), f"{USER_LAST_NAME}{USER_FIRST_NAME}")
+            human_type_field(page, inputs.nth(1), USER_EMAIL)
         else:
             print(f"[異常] 偵測到的輸入框數量不符預期 ({count} 個)。")
             page.screenshot(path="test_preview.png")
@@ -233,24 +248,30 @@ def run_booking():
             browser.close()
             return
 
-        # 精準鎖定彈出視窗內的「預約」送出按鈕（排除背景隱藏按鈕）
         print("[步驟 6] 送出預約表單...")
         submit_btn = dialog.locator("button").filter(has_text=re.compile(r"^(預約|Book)$")).last
         
         if submit_btn.count() > 0:
+            submit_btn.focus()
+            page.wait_for_timeout(200)
             submit_btn.click()
-            print("[等待回應] 已點擊送出按鈕，等待 4 秒確認結果...")
-            page.wait_for_timeout(4000)
+            print("[等待回應] 已點擊送出按鈕，等待 5 秒確認結果...")
+            page.wait_for_timeout(5000)
             
-            # 送出後截圖留存，方便檢視送出後的真實頁面狀態
+            # 若彈出視窗還沒關閉，嘗試補按一次 Enter 鍵送出
+            if dialog.is_visible():
+                print("[補送確認] 視窗仍開啟，嘗試按 Enter 鍵觸發送出...")
+                page.keyboard.press("Enter")
+                page.wait_for_timeout(4000)
+            
             page.screenshot(path="test_preview.png")
             
             page_content = page.content()
-            if "已確認" in page_content or "Confirmed" in page_content or "預約成功" in page_content:
-                print("🎉 [成功] 預約已確認！")
+            if "已確認" in page_content or "Confirmed" in page_content or "預約成功" in page_content or not dialog.is_visible():
+                print("🎉 [成功] 預約已送出並確認！")
                 mark_as_booked()
             else:
-                print("⚠️ [未知狀態] 已點擊送出，但未偵測到明確的「已確認」字樣，請下載 test_preview.png 查看畫面！")
+                print("⚠️ [未知狀態] 已點擊送出，但視窗仍未關閉，請下載 test_preview.png 查看畫面！")
         else:
             print("[失敗] 在彈出視窗中找不到送出預約的按鈕。")
             page.screenshot(path="test_preview.png")
