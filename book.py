@@ -58,12 +58,11 @@ def wait_until_10am():
     print(f"[開始搶位] 時間到！精準時間：{datetime.now(TW_TZ).strftime('%H:%M:%S.%f')}")
 
 def annotate_taiwan_time_on_modal(page):
-    # 在彈出視窗的美國時間下方，自動換算並插入紅色醒目的台灣時間標示
-    page.evaluate("""() => {
+    # 使用 r""" 原始字串避免反斜線跳脫錯誤
+    js_code = r"""() => {
         const dialog = document.querySelector('[role="dialog"]');
         if (!dialog) return;
 
-        // 尋找包含 GMT 的時間段落
         const elements = Array.from(dialog.querySelectorAll('div, p, span'));
         const tzEl = elements.find(el => el.innerText && el.innerText.includes('(GMT') && el.children.length === 0);
         if (!tzEl) return;
@@ -71,9 +70,8 @@ def annotate_taiwan_time_on_modal(page):
         const container = tzEl.parentElement;
         const fullText = container.innerText;
 
-        // 解析月份、日期與時間 (例如: 12月 11日 (星期五) · 上午3:15 - 3:45)
-        const match = fullText.match(/(\\d+)月\\s*(\\d+)日.*?·\\s*(上午|下午)(\\d+):(\\d+)/);
-        let twLabelText = "對應台灣時間：請依主機時間 +13 小時 (EST) 或 +16 小時 (PST) 換算";
+        const match = fullText.match(/(\d+)月\s*(\d+)日.*?·\s*(上午|下午)(\d+):(\d+)/);
+        let twLabelText = "【台灣時間】請依主機時間 +13 小時 (EST) 或 +16 小時 (PST) 換算";
 
         if (match) {
             const month = parseInt(match[1], 10);
@@ -85,7 +83,6 @@ def annotate_taiwan_time_on_modal(page):
             if (period === '下午' && hour !== 12) hour += 12;
             if (period === '上午' && hour === 12) hour = 0;
 
-            // 判斷美東 (-05:00 -> +13h) 或美西 (-08:00 -> +16h)
             let offsetHours = 13;
             if (fullText.includes('GMT-08:00')) offsetHours = 16;
             else if (fullText.includes('GMT-07:00')) offsetHours = 15;
@@ -94,4 +91,130 @@ def annotate_taiwan_time_on_modal(page):
             else if (fullText.includes('GMT-04:00')) offsetHours = 12;
 
             const year = new Date().getFullYear();
-            const dt = new Date(year, month -
+            const dt = new Date(year, month - 1, day, hour + offsetHours, minute);
+            const endDt = new Date(dt.getTime() + 30 * 60000);
+
+            const days = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+            const formatTime = (d) => {
+                const h = d.getHours();
+                const m = d.getMinutes().toString().padStart(2, '0');
+                const p = h >= 12 ? '下午' : '上午';
+                const h12 = h % 12 === 0 ? 12 : h % 12;
+                return `${p}${h12}:${m}`;
+            };
+
+            twLabelText = `【台灣時間】${dt.getMonth() + 1}月 ${dt.getDate()}日 (${days[dt.getDay()]}) · ${formatTime(dt)} - ${formatTime(endDt)} (GMT+08:00)`;
+        }
+
+        const badge = document.createElement('div');
+        badge.innerText = twLabelText;
+        badge.style.color = '#d93025';
+        badge.style.fontWeight = 'bold';
+        badge.style.fontSize = '13px';
+        badge.style.marginTop = '6px';
+        badge.style.padding = '4px 8px';
+        badge.style.backgroundColor = '#fce8e6';
+        badge.style.borderRadius = '4px';
+        container.appendChild(badge);
+    }"""
+    page.evaluate(js_code)
+
+def run_booking():
+    if is_already_booked_this_week():
+        return
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch(headless=True)
+        context = browser.new_context(
+            locale="zh-TW",
+            timezone_id="Asia/Taipei",
+            extra_http_headers={"Accept-Language": "zh-TW,zh;q=0.9"}
+        )
+        page = context.new_page()
+
+        print("[步驟 1] 預先載入預約網頁...")
+        page.goto(BOOKING_URL, wait_until="networkidle")
+
+        wait_until_10am()
+
+        print("[步驟 2] 重新整理頁面取得最新開放時段...")
+        page.reload(wait_until="networkidle")
+        page.wait_for_timeout(1500)
+
+        print("[步驟 3] 尋找可預約時段...")
+        time_buttons = page.locator("button").filter(has_text=":")
+        total_slots = time_buttons.count()
+        
+        all_times = [time_buttons.nth(i).inner_text().strip() for i in range(total_slots)]
+        print(f"目前畫面上共有 {total_slots} 個可預約時段：{all_times}")
+
+        if total_slots == 0:
+            print("[失敗] 畫面上沒有任何可預約的時段（可能尚未開放或已全數額滿）。")
+            page.screenshot(path="test_preview.png")
+            browser.close()
+            return
+
+        target_btn = None
+        if PREFERRED_TIME:
+            preferred_matches = time_buttons.filter(has_text=PREFERRED_TIME)
+            if preferred_matches.count() > 0:
+                print(f"🎯 找到指定時段：{PREFERRED_TIME}")
+                target_btn = preferred_matches.first
+            else:
+                print(f"⚠️ 指定時段「{PREFERRED_TIME}」目前已無名額，自動改搶畫面上第一個可用時段...")
+                target_btn = time_buttons.first
+        else:
+            target_btn = time_buttons.first
+
+        selected_text = target_btn.inner_text().replace("\n", " ")
+        print(f"[步驟 4] 點擊時段：{selected_text}")
+        target_btn.click()
+        page.wait_for_timeout(1500)
+
+        print("[步驟 5] 填寫姓氏、名字與公務信箱...")
+        inputs = page.locator("input[type='text'], input[type='email']")
+        count = inputs.count()
+        
+        if count >= 3:
+            inputs.nth(0).fill(USER_LAST_NAME)
+            inputs.nth(1).fill(USER_FIRST_NAME)
+            inputs.nth(2).fill(USER_EMAIL)
+        elif count == 2:
+            inputs.nth(0).fill(f"{USER_LAST_NAME}{USER_FIRST_NAME}")
+            inputs.nth(1).fill(USER_EMAIL)
+        else:
+            print(f"[異常] 偵測到的輸入框數量不符預期 ({count} 個)。")
+            page.screenshot(path="test_preview.png")
+            browser.close()
+            return
+
+        # 在彈出視窗標示對應的台灣時間並截圖
+        annotate_taiwan_time_on_modal(page)
+        page.screenshot(path="test_preview.png")
+
+        if DRY_RUN:
+            print("🧪 [測試完成] 已成功填入資料並停留在此畫面，未點擊「預約」按鈕！")
+            browser.close()
+            return
+
+        print("[步驟 6] 送出預約表單...")
+        submit_btn = page.locator("button").filter(has_text="預約").or_(
+                     page.locator("button").filter(has_text="Book")).last
+        
+        if submit_btn.count() > 0:
+            submit_btn.click()
+            page.wait_for_timeout(3000)
+            
+            page_content = page.content()
+            if "已確認" in page_content or "Confirmed" in page_content or "預約成功" in page_content:
+                print("🎉 [成功] 預約已確認！")
+                mark_as_booked()
+            else:
+                print("⚠️ [未知狀態] 已點擊送出，但未偵測到明確的「已確認」字樣。")
+        else:
+            print("[失敗] 找不到送出預約的按鈕。")
+
+        browser.close()
+
+if __name__ == "__main__":
+    run_booking()
