@@ -5,9 +5,9 @@ from playwright.sync_api import sync_playwright
 
 # ================= 讀取設定資訊 =================
 BOOKING_URL = "https://calendar.app.google/Kc8zm4sf8hG1TdFg7"
-USER_FIRST_NAME = os.environ.get("USER_FIRST_NAME", "謝")
-USER_LAST_NAME = os.environ.get("USER_LAST_NAME", "靜怡")
-USER_EMAIL = os.environ.get("USER_EMAIL", "sarah.hsieh@nextlink.com.tw")
+USER_FIRST_NAME = os.environ.get("USER_FIRST_NAME", "")
+USER_LAST_NAME = os.environ.get("USER_LAST_NAME", "")
+USER_EMAIL = os.environ.get("USER_EMAIL", "")
 # 選填：如果你只想搶特定時間（例如 "14:00" 或 "上午10:00"），可填在這裡；留空代表搶當天第一個看到的時段
 PREFERRED_TIME = os.environ.get("PREFERRED_TIME", "16:15")
 STATE_FILE = "booking_state.txt"
