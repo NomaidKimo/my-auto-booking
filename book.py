@@ -57,14 +57,22 @@ def wait_until_10am():
     time.sleep(wait_seconds)
     print(f"[開始搶位] 時間到！精準時間：{datetime.now(TW_TZ).strftime('%H:%M:%S.%f')}")
 
-def ensure_taipei_timezone(page):
-    # 若網址已轉址至 calendar.google.com 且未帶 ctz 參數，強制加上 ctz=Asia/Taipei
-    current_url = page.url
-    if "calendar.google.com" in current_url and "ctz=" not in current_url:
-        separator = "&" if "?" in current_url else "?"
-        new_url = f"{current_url}{separator}ctz=Asia/Taipei"
-        print(f"[時區校正] 切換至台北標準時間：{new_url}")
-        page.goto(new_url, wait_until="networkidle")
+def select_taipei_timezone(page):
+    # 若畫面目前不是顯示台北標準時間，主動點擊右上角時區下拉選單切換
+    if page.locator("text=台北標準時間").count() > 0:
+        return
+    try:
+        tz_trigger = page.locator("text=(GMT").first
+        if tz_trigger.count() > 0:
+            tz_trigger.click()
+            page.wait_for_timeout(800)
+            taipei_option = page.locator("text=台北標準時間").first
+            if taipei_option.count() > 0:
+                taipei_option.click()
+                page.wait_for_timeout(1000)
+                print("[時區校正] 已成功切換為 (GMT+08:00) 台北標準時間。")
+    except Exception as e:
+        print(f"[時區提示] 切換時區選單略過：{e}")
 
 def run_booking():
     if is_already_booked_this_week():
@@ -81,14 +89,14 @@ def run_booking():
 
         print("[步驟 1] 預先載入預約網頁...")
         page.goto(BOOKING_URL, wait_until="networkidle")
-        ensure_taipei_timezone(page)
+        select_taipei_timezone(page)
 
         wait_until_10am()
 
         print("[步驟 2] 重新整理頁面取得最新開放時段...")
         page.reload(wait_until="networkidle")
-        ensure_taipei_timezone(page)
-        page.wait_for_timeout(1500)
+        select_taipei_timezone(page)
+        page.wait_for_timeout(1000)
 
         print("[步驟 3] 尋找可預約時段...")
         time_buttons = page.locator("button").filter(has_text=":")
