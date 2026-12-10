@@ -57,23 +57,6 @@ def wait_until_10am():
     time.sleep(wait_seconds)
     print(f"[開始搶位] 時間到！精準時間：{datetime.now(TW_TZ).strftime('%H:%M:%S.%f')}")
 
-def select_taipei_timezone(page):
-    # 若畫面目前不是顯示台北標準時間，主動點擊右上角時區下拉選單切換
-    if page.locator("text=台北標準時間").count() > 0:
-        return
-    try:
-        tz_trigger = page.locator("text=(GMT").first
-        if tz_trigger.count() > 0:
-            tz_trigger.click()
-            page.wait_for_timeout(800)
-            taipei_option = page.locator("text=台北標準時間").first
-            if taipei_option.count() > 0:
-                taipei_option.click()
-                page.wait_for_timeout(1000)
-                print("[時區校正] 已成功切換為 (GMT+08:00) 台北標準時間。")
-    except Exception as e:
-        print(f"[時區提示] 切換時區選單略過：{e}")
-
 def run_booking():
     if is_already_booked_this_week():
         return
@@ -87,21 +70,26 @@ def run_booking():
         )
         page = context.new_page()
 
+        # 透過 Chrome CDP 底層強制覆寫時區為台北標準時間
+        cdp = context.new_cdp_session(page)
+        cdp.send("Emulation.setTimezoneOverride", {"timezoneId": "Asia/Taipei"})
+
         print("[步驟 1] 預先載入預約網頁...")
         page.goto(BOOKING_URL, wait_until="networkidle")
-        select_taipei_timezone(page)
 
         wait_until_10am()
 
         print("[步驟 2] 重新整理頁面取得最新開放時段...")
         page.reload(wait_until="networkidle")
-        select_taipei_timezone(page)
-        page.wait_for_timeout(1000)
+        page.wait_for_timeout(1500)
 
         print("[步驟 3] 尋找可預約時段...")
         time_buttons = page.locator("button").filter(has_text=":")
         total_slots = time_buttons.count()
-        print(f"目前畫面上共有 {total_slots} 個可預約時段按鈕。")
+        
+        # 印出畫面上所有看到的時段文字，方便確認時區
+        all_times = [time_buttons.nth(i).inner_text().strip() for i in range(total_slots)]
+        print(f"目前畫面上共有 {total_slots} 個可預約時段：{all_times}")
 
         if total_slots == 0:
             print("[失敗] 畫面上沒有任何可預約的時段（可能尚未開放或已全數額滿）。")
