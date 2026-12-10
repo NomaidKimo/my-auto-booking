@@ -4,8 +4,16 @@ on:
   schedule:
     # UTC 時間每週三(3)與週五(5)的 01:50 啟動 = 台灣時間 09:50
     - cron: '50 1 * * 3,5'
-  # 允許在 GitHub 網頁上手動點擊按鈕測試
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: '測試模式（true = 只填資料並截圖，絕對不按預約）'
+        required: true
+        default: 'true'
+        type: choice
+        options:
+          - 'true'
+          - 'false'
 
 permissions:
   contents: write
@@ -33,9 +41,18 @@ jobs:
           USER_LAST_NAME: ${{ secrets.USER_LAST_NAME }}
           USER_EMAIL: ${{ secrets.USER_EMAIL }}
           PREFERRED_TIME: ${{ secrets.PREFERRED_TIME }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
         run: python book.py
 
-      - name: 5. 若預約成功，更新狀態紀錄檔 (讓週五自動跳過)
+      - name: 5. 上傳測試畫面截圖 (供確認填寫結果)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: booking-preview-screenshot
+          path: test_preview.png
+          if-no-files-found: ignore
+
+      - name: 6. 若正式預約成功，更新狀態紀錄檔
         run: |
           if [ -n "$(git status --porcelain)" ]; then
             git config --local user.email "action@github.com"
