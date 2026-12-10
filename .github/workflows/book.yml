@@ -54,7 +54,7 @@ jobs:
 
       - name: 6. 若正式預約成功，更新狀態紀錄檔
         run: |
-          if [ -n "$(git status --porcelain)" ]; then
+          if [ -n "$(git status --porcelain booking_state.txt)" ]; then
             git config --local user.email "action@github.com"
             git config --local user.name "Auto Booking Bot"
             git add booking_state.txt
