@@ -1,4 +1,5 @@
 import os
+import re
 import time
 from datetime import datetime, timezone, timedelta
 from playwright.sync_api import sync_playwright
@@ -8,6 +9,7 @@ BOOKING_URL = "https://calendar.app.google/Kc8zm4sf8hG1TdFg7"
 USER_FIRST_NAME = os.environ.get("USER_FIRST_NAME", "")
 USER_LAST_NAME = os.environ.get("USER_LAST_NAME", "")
 USER_EMAIL = os.environ.get("USER_EMAIL", "")
+# 這裡永遠填寫「台灣時間」，例如：下午4:15
 PREFERRED_TIME = os.environ.get("PREFERRED_TIME", "").strip()
 DRY_RUN = os.environ.get("DRY_RUN", "false").lower() == "true"
 STATE_FILE = "booking_state.txt"
@@ -57,8 +59,47 @@ def wait_until_10am():
     time.sleep(wait_seconds)
     print(f"[開始搶位] 時間到！精準時間：{datetime.now(TW_TZ).strftime('%H:%M:%S.%f')}")
 
+def convert_tw_time_to_page_time(page, tw_time_str):
+    """自動讀取網頁目前顯示的 (GMT±HH:MM)，將台灣時間動態換算為網頁上的當地時間文字"""
+    if not tw_time_str:
+        return ""
+    
+    page_text = page.inner_text("body")
+    gmt_match = re.search(r'\(GMT([+-])(\d{2}):(\d{2})\)', page_text)
+    if not gmt_match:
+        print("[時區偵測] 找不到網頁 GMT 標示，直接使用原始時間字串。")
+        return tw_time_str
+
+    sign = 1 if gmt_match.group(1) == '+' else -1
+    page_offset_mins = sign * (int(gmt_match.group(2)) * 60 + int(gmt_match.group(3)))
+    tw_offset_mins = 8 * 60  # 台灣為 GMT+08:00
+    diff_mins = page_offset_mins - tw_offset_mins
+
+    time_match = re.match(r'^(上午|下午)?(\d{1,2}):(\d{2})$', tw_time_str)
+    if not time_match:
+        return tw_time_str
+
+    period, h_str, m_str = time_match.groups()
+    hour = int(h_str)
+    minute = int(m_str)
+
+    if period == '下午' and hour != 12:
+        hour += 12
+    elif period == '上午' and hour == 12:
+        hour = 0
+
+    total_mins = (hour * 60 + minute + diff_mins) % (24 * 60)
+    local_h = total_mins // 60
+    local_m = total_mins % 60
+
+    local_period = '下午' if local_h >= 12 else '上午'
+    local_h12 = 12 if local_h % 12 == 0 else local_h % 12
+    converted_str = f"{local_period}{local_h12}:{local_m:02d}"
+    
+    print(f"[動態時區換算] 網頁目前為 GMT{gmt_match.group(1)}{gmt_match.group(2)}:{gmt_match.group(3)}，已自動將台灣時間「{tw_time_str}」換算為網頁時段「{converted_str}」")
+    return converted_str
+
 def annotate_taiwan_time_on_modal(page):
-    # 使用 r""" 原始字串避免反斜線跳脫錯誤
     js_code = r"""() => {
         const dialog = document.querySelector('[role="dialog"]');
         if (!dialog) return;
@@ -71,9 +112,10 @@ def annotate_taiwan_time_on_modal(page):
         const fullText = container.innerText;
 
         const match = fullText.match(/(\d+)月\s*(\d+)日.*?·\s*(上午|下午)(\d+):(\d+)/);
-        let twLabelText = "【台灣時間】請依主機時間 +13 小時 (EST) 或 +16 小時 (PST) 換算";
+        const gmtMatch = fullText.match(/\(GMT([+-])(\d{2}):(\d{2})\)/);
+        let twLabelText = "【台灣時間】換算中";
 
-        if (match) {
+        if (match && gmtMatch) {
             const month = parseInt(match[1], 10);
             const day = parseInt(match[2], 10);
             const period = match[3];
@@ -83,15 +125,12 @@ def annotate_taiwan_time_on_modal(page):
             if (period === '下午' && hour !== 12) hour += 12;
             if (period === '上午' && hour === 12) hour = 0;
 
-            let offsetHours = 13;
-            if (fullText.includes('GMT-08:00')) offsetHours = 16;
-            else if (fullText.includes('GMT-07:00')) offsetHours = 15;
-            else if (fullText.includes('GMT-06:00')) offsetHours = 14;
-            else if (fullText.includes('GMT-05:00')) offsetHours = 13;
-            else if (fullText.includes('GMT-04:00')) offsetHours = 12;
+            const sign = gmtMatch[1] === '+' ? 1 : -1;
+            const pageOffsetMins = sign * (parseInt(gmtMatch[2], 10) * 60 + parseInt(gmtMatch[3], 10));
+            const diffMins = (8 * 60) - pageOffsetMins;
 
             const year = new Date().getFullYear();
-            const dt = new Date(year, month - 1, day, hour + offsetHours, minute);
+            const dt = new Date(year, month - 1, day, hour, minute + diffMins);
             const endDt = new Date(dt.getTime() + 30 * 60000);
 
             const days = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
@@ -154,14 +193,17 @@ def run_booking():
             browser.close()
             return
 
+        # 動態將台灣時間（如 下午4:15）換算成網頁當前時區的時間
+        target_local_time = convert_tw_time_to_page_time(page, PREFERRED_TIME)
+
         target_btn = None
-        if PREFERRED_TIME:
-            preferred_matches = time_buttons.filter(has_text=PREFERRED_TIME)
+        if target_local_time:
+            preferred_matches = time_buttons.filter(has_text=target_local_time)
             if preferred_matches.count() > 0:
-                print(f"🎯 找到指定時段：{PREFERRED_TIME}")
+                print(f"🎯 找到指定時段：{target_local_time}（對應台灣時間 {PREFERRED_TIME}）")
                 target_btn = preferred_matches.first
             else:
-                print(f"⚠️ 指定時段「{PREFERRED_TIME}」目前已無名額，自動改搶畫面上第一個可用時段...")
+                print(f"⚠️ 指定時段「{target_local_time}」目前已無名額，自動改搶畫面上第一個可用時段...")
                 target_btn = time_buttons.first
         else:
             target_btn = time_buttons.first
@@ -188,7 +230,6 @@ def run_booking():
             browser.close()
             return
 
-        # 在彈出視窗標示對應的台灣時間並截圖
         annotate_taiwan_time_on_modal(page)
         page.screenshot(path="test_preview.png")
 
