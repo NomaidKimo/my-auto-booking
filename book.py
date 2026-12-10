@@ -57,22 +57,37 @@ def wait_until_10am():
     time.sleep(wait_seconds)
     print(f"[開始搶位] 時間到！精準時間：{datetime.now(TW_TZ).strftime('%H:%M:%S.%f')}")
 
+def ensure_taipei_timezone(page):
+    # 若網址已轉址至 calendar.google.com 且未帶 ctz 參數，強制加上 ctz=Asia/Taipei
+    current_url = page.url
+    if "calendar.google.com" in current_url and "ctz=" not in current_url:
+        separator = "&" if "?" in current_url else "?"
+        new_url = f"{current_url}{separator}ctz=Asia/Taipei"
+        print(f"[時區校正] 切換至台北標準時間：{new_url}")
+        page.goto(new_url, wait_until="networkidle")
+
 def run_booking():
     if is_already_booked_this_week():
         return
 
     with sync_playwright() as p:
         browser = p.chromium.launch(headless=True)
-        context = browser.new_context(locale="zh-TW", timezone_id="Asia/Taipei")
+        context = browser.new_context(
+            locale="zh-TW",
+            timezone_id="Asia/Taipei",
+            extra_http_headers={"Accept-Language": "zh-TW,zh;q=0.9"}
+        )
         page = context.new_page()
 
         print("[步驟 1] 預先載入預約網頁...")
         page.goto(BOOKING_URL, wait_until="networkidle")
+        ensure_taipei_timezone(page)
 
         wait_until_10am()
 
         print("[步驟 2] 重新整理頁面取得最新開放時段...")
         page.reload(wait_until="networkidle")
+        ensure_taipei_timezone(page)
         page.wait_for_timeout(1500)
 
         print("[步驟 3] 尋找可預約時段...")
@@ -124,7 +139,6 @@ def run_booking():
 
         if DRY_RUN:
             print("🧪 [測試完成] 已成功填入資料並停留在此畫面，未點擊「預約」按鈕！")
-            print(f"填寫內容確認 -> 姓氏：{inputs.nth(0).input_value()} / 名字：{inputs.nth(1).input_value()} / 信箱：{inputs.nth(2).input_value()}")
             browser.close()
             return
 
