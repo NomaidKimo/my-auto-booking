@@ -8,7 +8,7 @@ BOOKING_URL = "https://calendar.app.google/Kc8zm4sf8hG1TdFg7"
 USER_FIRST_NAME = os.environ.get("USER_FIRST_NAME", "")
 USER_LAST_NAME = os.environ.get("USER_LAST_NAME", "")
 USER_EMAIL = os.environ.get("USER_EMAIL", "")
-PREFERRED_TIME = os.environ.get("PREFERRED_TIME", "")
+PREFERRED_TIME = os.environ.get("PREFERRED_TIME", "").strip()
 DRY_RUN = os.environ.get("DRY_RUN", "false").lower() == "true"
 STATE_FILE = "booking_state.txt"
 
@@ -73,20 +73,30 @@ def run_booking():
 
         print("[步驟 2] 重新整理頁面取得最新開放時段...")
         page.reload(wait_until="networkidle")
-        page.wait_for_timeout(1000)
+        page.wait_for_timeout(1500)
 
         print("[步驟 3] 尋找可預約時段...")
         time_buttons = page.locator("button").filter(has_text=":")
-        
-        if PREFERRED_TIME:
-            target_btn = time_buttons.filter(has_text=PREFERRED_TIME).first
-        else:
-            target_btn = time_buttons.first
+        total_slots = time_buttons.count()
+        print(f"目前畫面上共有 {total_slots} 個可預約時段按鈕。")
 
-        if target_btn.count() == 0:
-            print("[失敗] 畫面上找不到任何可預約的時段按鈕。")
+        if total_slots == 0:
+            print("[失敗] 畫面上沒有任何可預約的時段（可能尚未開放或已全數額滿）。")
+            page.screenshot(path="test_preview.png")
             browser.close()
             return
+
+        target_btn = None
+        if PREFERRED_TIME:
+            preferred_matches = time_buttons.filter(has_text=PREFERRED_TIME)
+            if preferred_matches.count() > 0:
+                print(f"🎯 找到指定時段：{PREFERRED_TIME}")
+                target_btn = preferred_matches.first
+            else:
+                print(f"⚠️ 指定時段「{PREFERRED_TIME}」目前已無名額，自動改搶畫面上第一個可用時段...")
+                target_btn = time_buttons.first
+        else:
+            target_btn = time_buttons.first
 
         selected_text = target_btn.inner_text().replace("\n", " ")
         print(f"[步驟 4] 點擊時段：{selected_text}")
@@ -98,7 +108,6 @@ def run_booking():
         count = inputs.count()
         
         if count >= 3:
-            # 依照截圖中文介面順序：第1格「姓氏」、第2格「名字」、第3格「電子郵件地址」
             inputs.nth(0).fill(USER_LAST_NAME)
             inputs.nth(1).fill(USER_FIRST_NAME)
             inputs.nth(2).fill(USER_EMAIL)
@@ -107,10 +116,10 @@ def run_booking():
             inputs.nth(1).fill(USER_EMAIL)
         else:
             print(f"[異常] 偵測到的輸入框數量不符預期 ({count} 個)。")
+            page.screenshot(path="test_preview.png")
             browser.close()
             return
 
-        # 截圖留存，方便驗證填寫結果
         page.screenshot(path="test_preview.png")
 
         if DRY_RUN:
