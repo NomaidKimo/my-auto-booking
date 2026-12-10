@@ -9,7 +9,6 @@ BOOKING_URL = "https://calendar.app.google/Kc8zm4sf8hG1TdFg7"
 USER_FIRST_NAME = os.environ.get("USER_FIRST_NAME", "")
 USER_LAST_NAME = os.environ.get("USER_LAST_NAME", "")
 USER_EMAIL = os.environ.get("USER_EMAIL", "")
-# 這裡永遠填寫「台灣時間」，例如：下午4:15
 PREFERRED_TIME = os.environ.get("PREFERRED_TIME", "").strip()
 DRY_RUN = os.environ.get("DRY_RUN", "false").lower() == "true"
 STATE_FILE = "booking_state.txt"
@@ -60,20 +59,17 @@ def wait_until_10am():
     print(f"[開始搶位] 時間到！精準時間：{datetime.now(TW_TZ).strftime('%H:%M:%S.%f')}")
 
 def convert_tw_time_to_page_time(page, tw_time_str):
-    """自動讀取網頁目前顯示的 (GMT±HH:MM)，將台灣時間動態換算為網頁上的當地時間文字"""
     if not tw_time_str:
         return ""
     
     page_text = page.inner_text("body")
     gmt_match = re.search(r'\(GMT([+-])(\d{2}):(\d{2})\)', page_text)
     if not gmt_match:
-        print("[時區偵測] 找不到網頁 GMT 標示，直接使用原始時間字串。")
         return tw_time_str
 
     sign = 1 if gmt_match.group(1) == '+' else -1
     page_offset_mins = sign * (int(gmt_match.group(2)) * 60 + int(gmt_match.group(3)))
-    tw_offset_mins = 8 * 60  # 台灣為 GMT+08:00
-    diff_mins = page_offset_mins - tw_offset_mins
+    diff_mins = page_offset_mins - (8 * 60)
 
     time_match = re.match(r'^(上午|下午)?(\d{1,2}):(\d{2})$', tw_time_str)
     if not time_match:
@@ -96,7 +92,7 @@ def convert_tw_time_to_page_time(page, tw_time_str):
     local_h12 = 12 if local_h % 12 == 0 else local_h % 12
     converted_str = f"{local_period}{local_h12}:{local_m:02d}"
     
-    print(f"[動態時區換算] 網頁目前為 GMT{gmt_match.group(1)}{gmt_match.group(2)}:{gmt_match.group(3)}，已自動將台灣時間「{tw_time_str}」換算為網頁時段「{converted_str}」")
+    print(f"[動態時區換算] 網頁為 GMT{gmt_match.group(1)}{gmt_match.group(2)}:{gmt_match.group(3)}，已將台灣時間「{tw_time_str}」換算為「{converted_str}」")
     return converted_str
 
 def annotate_taiwan_time_on_modal(page):
@@ -193,7 +189,6 @@ def run_booking():
             browser.close()
             return
 
-        # 動態將台灣時間（如 下午4:15）換算成網頁當前時區的時間
         target_local_time = convert_tw_time_to_page_time(page, PREFERRED_TIME)
 
         target_btn = None
@@ -214,7 +209,8 @@ def run_booking():
         page.wait_for_timeout(1500)
 
         print("[步驟 5] 填寫姓氏、名字與公務信箱...")
-        inputs = page.locator("input[type='text'], input[type='email']")
+        dialog = page.locator('[role="dialog"]')
+        inputs = dialog.locator("input[type='text'], input[type='email']")
         count = inputs.count()
         
         if count >= 3:
@@ -230,30 +226,34 @@ def run_booking():
             browser.close()
             return
 
-        annotate_taiwan_time_on_modal(page)
-        page.screenshot(path="test_preview.png")
-
         if DRY_RUN:
+            annotate_taiwan_time_on_modal(page)
+            page.screenshot(path="test_preview.png")
             print("🧪 [測試完成] 已成功填入資料並停留在此畫面，未點擊「預約」按鈕！")
             browser.close()
             return
 
+        # 精準鎖定彈出視窗內的「預約」送出按鈕（排除背景隱藏按鈕）
         print("[步驟 6] 送出預約表單...")
-        submit_btn = page.locator("button").filter(has_text="預約").or_(
-                     page.locator("button").filter(has_text="Book")).last
+        submit_btn = dialog.locator("button").filter(has_text=re.compile(r"^(預約|Book)$")).last
         
         if submit_btn.count() > 0:
             submit_btn.click()
-            page.wait_for_timeout(3000)
+            print("[等待回應] 已點擊送出按鈕，等待 4 秒確認結果...")
+            page.wait_for_timeout(4000)
+            
+            # 送出後截圖留存，方便檢視送出後的真實頁面狀態
+            page.screenshot(path="test_preview.png")
             
             page_content = page.content()
             if "已確認" in page_content or "Confirmed" in page_content or "預約成功" in page_content:
                 print("🎉 [成功] 預約已確認！")
                 mark_as_booked()
             else:
-                print("⚠️ [未知狀態] 已點擊送出，但未偵測到明確的「已確認」字樣。")
+                print("⚠️ [未知狀態] 已點擊送出，但未偵測到明確的「已確認」字樣，請下載 test_preview.png 查看畫面！")
         else:
-            print("[失敗] 找不到送出預約的按鈕。")
+            print("[失敗] 在彈出視窗中找不到送出預約的按鈕。")
+            page.screenshot(path="test_preview.png")
 
         browser.close()
 
