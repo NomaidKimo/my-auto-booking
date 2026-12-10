@@ -1,0 +1,46 @@
+name: Auto Booking Bot
+
+on:
+  schedule:
+    # UTC 時間每週三(3)與週五(5)的 01:50 啟動 = 台灣時間 09:50
+    - cron: '50 1 * * 3,5'
+  # 允許在 GitHub 網頁上手動點擊按鈕測試
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  book:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 1. 下載專案程式碼
+        uses: actions/checkout@v4
+
+      - name: 2. 設定 Python 環境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: 3. 安裝 Playwright 瀏覽器自動化套件
+        run: |
+          pip install playwright
+          playwright install chromium
+
+      - name: 4. 執行自動預約腳本
+        env:
+          USER_FIRST_NAME: ${{ secrets.USER_FIRST_NAME }}
+          USER_LAST_NAME: ${{ secrets.USER_LAST_NAME }}
+          USER_EMAIL: ${{ secrets.USER_EMAIL }}
+          PREFERRED_TIME: ${{ secrets.PREFERRED_TIME }}
+        run: python book.py
+
+      - name: 5. 若預約成功，更新狀態紀錄檔 (讓週五自動跳過)
+        run: |
+          if [ -n "$(git status --porcelain)" ]; then
+            git config --local user.email "action@github.com"
+            git config --local user.name "Auto Booking Bot"
+            git add booking_state.txt
+            git commit -m "Update weekly booking state"
+            git push
+          fi
