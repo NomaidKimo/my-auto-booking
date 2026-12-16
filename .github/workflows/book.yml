@@ -1,9 +1,6 @@
 name: Auto Booking Bot
 
 on:
-  schedule:
-    # UTC 時間每週三(3)與週五(5)的 01:50 啟動 = 台灣時間 09:50
-    - cron: '50 1 * * 3,5'
   workflow_dispatch:
     inputs:
       dry_run:
