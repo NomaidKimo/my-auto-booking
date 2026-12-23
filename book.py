@@ -44,7 +44,7 @@ def wait_until_10am():
 
     now = datetime.now(TW_TZ)
     target = now.replace(hour=10, minute=0, second=0, microsecond=200000)
-    
+
     if now >= target:
         print(f"[時間檢查] 目前 {now.strftime('%H:%M:%S')} 已過 10:00，立即執行。")
         return
@@ -61,7 +61,7 @@ def wait_until_10am():
 def convert_tw_time_to_page_time(page, tw_time_str):
     if not tw_time_str:
         return ""
-    
+
     page_text = page.inner_text("body")
     gmt_match = re.search(r'\(GMT([+-])(\d{2}):(\d{2})\)', page_text)
     if not gmt_match:
@@ -91,19 +91,16 @@ def convert_tw_time_to_page_time(page, tw_time_str):
     local_period = '下午' if local_h >= 12 else '上午'
     local_h12 = 12 if local_h % 12 == 0 else local_h % 12
     converted_str = f"{local_period}{local_h12}:{local_m:02d}"
-    
+
     print(f"[動態時區換算] 網頁為 GMT{gmt_match.group(1)}{gmt_match.group(2)}:{gmt_match.group(3)}，已將台灣時間「{tw_time_str}」換算為「{converted_str}」")
     return converted_str
 
-def human_type_field(page, locator, text):
-    """模擬真人點擊、清空、逐字敲擊鍵盤並按 Tab 觸發 Google 表單驗證"""
+def fast_type_field(page, locator, text):
+    """快速模擬鍵盤輸入並按 Tab 觸發驗證（兼顧速度與表單狀態）"""
     locator.click()
-    page.wait_for_timeout(150)
     locator.fill("")
-    locator.press_sequentially(text, delay=40)
-    page.wait_for_timeout(150)
+    locator.press_sequentially(text, delay=5)
     page.keyboard.press("Tab")
-    page.wait_for_timeout(150)
 
 def annotate_taiwan_time_on_modal(page):
     js_code = r"""() => {
@@ -164,12 +161,59 @@ def annotate_taiwan_time_on_modal(page):
     }"""
     page.evaluate(js_code)
 
+def try_book_slot(page, slot_btn, dialog):
+    selected_text = slot_btn.inner_text().replace("\n", " ")
+    print(f"[嘗試時段] 點擊：{selected_text}")
+    slot_btn.click()
+
+    # 等待彈出視窗出現（最多等 5 秒，一出現立刻往下跑）
+    dialog.wait_for(state="visible", timeout=5000)
+
+    inputs = dialog.locator("input[type='text'], input[type='email']")
+    count = inputs.count()
+    if count >= 3:
+        fast_type_field(page, inputs.nth(0), USER_LAST_NAME)
+        fast_type_field(page, inputs.nth(1), USER_FIRST_NAME)
+        fast_type_field(page, inputs.nth(2), USER_EMAIL)
+    elif count == 2:
+        fast_type_field(page, inputs.nth(0), f"{USER_LAST_NAME}{USER_FIRST_NAME}")
+        fast_type_field(page, inputs.nth(1), USER_EMAIL)
+    else:
+        print(f"[異常] 輸入框數量不符預期 ({count} 個)。")
+        return False
+
+    if DRY_RUN:
+        annotate_taiwan_time_on_modal(page)
+        page.screenshot(path="test_preview.png")
+        print("🧪 [測試完成] 已成功填入資料並停留在此畫面，未點擊「預約」按鈕！")
+        return "DRY_RUN"
+
+    submit_btn = dialog.locator("button").filter(has_text=re.compile(r"^(預約|Book)$")).last
+    submit_btn.click()
+    page.wait_for_timeout(2500)
+
+    # 檢查是否跳出「無法預訂時段。」
+    if page.locator("text=無法預訂時段").count() > 0:
+        print(f"⚠️ [{selected_text}] 無法預訂（可能已被搶走或被系統擋下）。")
+        page.screenshot(path="test_preview.png")
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(500)
+        return False
+
+    page_content = page.content()
+    if "已確認" in page_content or "Confirmed" in page_content or "預約成功" in page_content or not dialog.is_visible():
+        page.screenshot(path="test_preview.png")
+        print(f"🎉 [成功] 已預約時段：{selected_text}")
+        return True
+
+    page.screenshot(path="test_preview.png")
+    return False
+
 def run_booking():
     if is_already_booked_this_week():
         return
 
     with sync_playwright() as p:
-        # 加入反自動化偵測參數，避免 Google 擋掉 headless 瀏覽器送出
         browser = p.chromium.launch(
             headless=True,
             args=["--disable-blink-features=AutomationControlled"]
@@ -188,94 +232,49 @@ def run_booking():
         wait_until_10am()
 
         print("[步驟 2] 重新整理頁面取得最新開放時段...")
-        page.reload(wait_until="networkidle")
-        page.wait_for_timeout(1500)
+        page.reload(wait_until="domcontentloaded")
+        dialog = page.locator('[role="dialog"]')
 
-        print("[步驟 3] 尋找可預約時段...")
+        # 等待至少出現一個時段按鈕（取代死等 1.5 秒）
         time_buttons = page.locator("button").filter(has_text=":")
+        try:
+            time_buttons.first.wait_for(state="visible", timeout=10000)
+        except Exception:
+            print("[失敗] 畫面上沒有任何可預約的時段。")
+            page.screenshot(path="test_preview.png")
+            browser.close()
+            return
+
         total_slots = time_buttons.count()
-        
         all_times = [time_buttons.nth(i).inner_text().strip() for i in range(total_slots)]
         print(f"目前畫面上共有 {total_slots} 個可預約時段：{all_times}")
 
-        if total_slots == 0:
-            print("[失敗] 畫面上沒有任何可預約的時段（可能尚未開放或已全數額滿）。")
-            page.screenshot(path="test_preview.png")
-            browser.close()
-            return
-
         target_local_time = convert_tw_time_to_page_time(page, PREFERRED_TIME)
 
-        target_btn = None
+        # 建立嘗試順序：首選時段排第一個，其他時段依序排在後面
+        slot_indices = list(range(total_slots))
+        preferred_idx = None
         if target_local_time:
-            preferred_matches = time_buttons.filter(has_text=target_local_time)
-            if preferred_matches.count() > 0:
-                print(f"🎯 找到指定時段：{target_local_time}（對應台灣時間 {PREFERRED_TIME}）")
-                target_btn = preferred_matches.first
-            else:
-                print(f"⚠️ 指定時段「{target_local_time}」目前已無名額，自動改搶畫面上第一個可用時段...")
-                target_btn = time_buttons.first
-        else:
-            target_btn = time_buttons.first
+            for i, t in enumerate(all_times):
+                if target_local_time in t:
+                    preferred_idx = i
+                    print(f"🎯 找到指定時段：{target_local_time}（對應台灣時間 {PREFERRED_TIME}）")
+                    break
+        if preferred_idx is not None:
+            slot_indices.remove(preferred_idx)
+            slot_indices.insert(0, preferred_idx)
 
-        selected_text = target_btn.inner_text().replace("\n", " ")
-        print(f"[步驟 4] 點擊時段：{selected_text}")
-        target_btn.click()
-        page.wait_for_timeout(1500)
-
-        print("[步驟 5] 模擬真人逐字填寫姓氏、名字與公務信箱...")
-        dialog = page.locator('[role="dialog"]')
-        inputs = dialog.locator("input[type='text'], input[type='email']")
-        count = inputs.count()
-        
-        if count >= 3:
-            human_type_field(page, inputs.nth(0), USER_LAST_NAME)
-            human_type_field(page, inputs.nth(1), USER_FIRST_NAME)
-            human_type_field(page, inputs.nth(2), USER_EMAIL)
-        elif count == 2:
-            human_type_field(page, inputs.nth(0), f"{USER_LAST_NAME}{USER_FIRST_NAME}")
-            human_type_field(page, inputs.nth(1), USER_EMAIL)
-        else:
-            print(f"[異常] 偵測到的輸入框數量不符預期 ({count} 個)。")
-            page.screenshot(path="test_preview.png")
-            browser.close()
-            return
-
-        if DRY_RUN:
-            annotate_taiwan_time_on_modal(page)
-            page.screenshot(path="test_preview.png")
-            print("🧪 [測試完成] 已成功填入資料並停留在此畫面，未點擊「預約」按鈕！")
-            browser.close()
-            return
-
-        print("[步驟 6] 送出預約表單...")
-        submit_btn = dialog.locator("button").filter(has_text=re.compile(r"^(預約|Book)$")).last
-        
-        if submit_btn.count() > 0:
-            submit_btn.focus()
-            page.wait_for_timeout(200)
-            submit_btn.click()
-            print("[等待回應] 已點擊送出按鈕，等待 5 秒確認結果...")
-            page.wait_for_timeout(5000)
-            
-            # 若彈出視窗還沒關閉，嘗試補按一次 Enter 鍵送出
-            if dialog.is_visible():
-                print("[補送確認] 視窗仍開啟，嘗試按 Enter 鍵觸發送出...")
-                page.keyboard.press("Enter")
-                page.wait_for_timeout(4000)
-            
-            page.screenshot(path="test_preview.png")
-            
-            page_content = page.content()
-            if "已確認" in page_content or "Confirmed" in page_content or "預約成功" in page_content or not dialog.is_visible():
-                print("🎉 [成功] 預約已送出並確認！")
+        for idx in slot_indices:
+            result = try_book_slot(page, time_buttons.nth(idx), dialog)
+            if result == "DRY_RUN":
+                browser.close()
+                return
+            if result is True:
                 mark_as_booked()
-            else:
-                print("⚠️ [未知狀態] 已點擊送出，但視窗仍未關閉，請下載 test_preview.png 查看畫面！")
-        else:
-            print("[失敗] 在彈出視窗中找不到送出預約的按鈕。")
-            page.screenshot(path="test_preview.png")
+                browser.close()
+                return
 
+        print("[結束] 所有可用時段皆嘗試失敗，請查看 test_preview.png。")
         browser.close()
 
 if __name__ == "__main__":
